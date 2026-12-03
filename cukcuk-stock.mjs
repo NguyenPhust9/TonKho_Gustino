@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import minimumStockConfig from './data/minimum-stocks-by-branch.json' with { type: 'json' }
+import stockCodesByBranch from './data/stock-scopes-by-branch.json' with { type: 'json' }
 import { attachCatalogDescriptions, convertStockUnits } from './lib/stock-unit-conversion.mjs'
 
 for (const envFile of ['.env.local', '.env']) {
@@ -53,7 +54,24 @@ function getDates(fromDate, toDate) {
 }
 
 async function getBranchStock(auth, branch, from, to) {
-  return getPagedRows('/api/v1/stock/summary/paging', auth, { BranchId: branch.Id, FromDate: `${from}T00:00:00`, ToDate: `${to}T23:59:59` })
+  const stockCode = stockCodesByBranch[branch.Code]
+  let stockId
+  if (stockCode) {
+    const result = await request(`/api/v1/stock/get-all?branchID=${encodeURIComponent(branch.Id)}`, auth)
+    if (!Array.isArray(result.Data)) throw new Error(`Danh sách kho của chi nhánh ${branch.Code} không hợp lệ`)
+    const matches = result.Data.filter((stock) => stock.StockCode?.trim() === stockCode && stock.BranchId === branch.Id && stock.Inactive !== true)
+    stockId = matches.length === 1 ? matches[0].StockId : undefined
+    // CukCuk treats a missing or empty GUID as all warehouses. Never fall back to that scope.
+    if (typeof stockId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(stockId) || stockId === '00000000-0000-0000-0000-000000000000') {
+      throw new Error(`Không xác định được duy nhất kho ${stockCode} đang hoạt động của chi nhánh ${branch.Code}`)
+    }
+  }
+  return getPagedRows('/api/v1/stock/summary/paging', auth, {
+    BranchId: branch.Id,
+    FromDate: `${from}T00:00:00`,
+    ToDate: `${to}T23:59:59`,
+    ...(stockId ? { StockId: stockId } : {})
+  })
 }
 
 export async function getBranches() {
